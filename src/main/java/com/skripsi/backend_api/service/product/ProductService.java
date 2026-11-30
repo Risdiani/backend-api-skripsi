@@ -1,5 +1,8 @@
 package com.skripsi.backend_api.service.product;
 
+import com.skripsi.backend_api.config.KafkaTopicConfig;
+import com.skripsi.backend_api.dto.kafka.ProdukDto;
+import com.skripsi.backend_api.dto.kafka.StokMutasiCreatedDto;
 import com.skripsi.backend_api.dto.excelimportlog.response.ExcelImportLogRes;
 import com.skripsi.backend_api.dto.product.request.AddStokReq;
 import com.skripsi.backend_api.dto.product.request.ProductReq;
@@ -20,6 +23,7 @@ import com.skripsi.backend_api.repository.UserRepository;
 import com.skripsi.backend_api.utils.AuthContext;
 import com.skripsi.backend_api.service.excelimportlog.ExcelImportLogService;
 import com.skripsi.backend_api.service.stokmutasi.StokMutasiService;
+import com.skripsi.backend_api.service.kafka.KafkaOutboxService;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -47,6 +51,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 
 @Slf4j
 @Service
@@ -63,6 +69,7 @@ public class ProductService {
     private final ProductCodeGenerator productCodeGenerator;
     private final StokMutasiRepository stokMutasiRepository;
     private final StokMutasiService stokMutasiService;
+    private final KafkaOutboxService kafkaService;
 
     private ProductRes toResponse(Product p) {
         return ProductRes.builder()
@@ -146,8 +153,12 @@ public class ProductService {
         String keterangan = (req.getKeterangan() != null && !req.getKeterangan().isBlank())
                 ? req.getKeterangan().trim()
                 : "Penambahan stok obat (" + tipeMutasi + ")";
-        // Memanggil StokMutasiService
-        stokMutasiService.recordMutasi(savedProduct, tipeMutasi, req.getQty(), stokSebelum, stokSesudah, keterangan);
+        // 1. Rekam mutasi stok dan kirim ke Kafka
+        StokMutasi mutasi = stokMutasiService.recordMutasi(
+                savedProduct, tipeMutasi, req.getQty(), stokSebelum, stokSesudah, keterangan);
+        publishStokMutasiEvent(mutasi);
+        // 2. Kirim update produk ke Kafka karena stokTersedia berubah
+        publishProductEvent(savedProduct, "PRODUCT_STOCK_UPDATED");
         log.info("Berhasil menambahkan stok obat kode={}: stokSebelum={}, qty={}, stokSesudah={}",
                 req.getKodeProduk(), stokSebelum, req.getQty(), stokSesudah);
         return toResponse(savedProduct);
@@ -187,11 +198,15 @@ public class ProductService {
                 .isActive(isActive == null ? true : isActive)
                 .build();
         Product savedProduct = productRepository.save(product);
-        // Memanggil StokMutasiService untuk stok awal
+        // 1. Jika ada stok awal, simpan mutasi & publish ke Kafka
         if (initialStok > 0) {
-            stokMutasiService.recordMutasi(savedProduct, Status.MASUK.name(), initialStok, 0, initialStok,
+            StokMutasi mutasi = stokMutasiService.recordMutasi(
+                    savedProduct, Status.MASUK.name(), initialStok, 0, initialStok,
                     "Stok awal produk baru");
+            publishStokMutasiEvent(mutasi);
         }
+        // 2. Publish event produk baru ke Kafka
+        publishProductEvent(savedProduct, "PRODUCT_CREATED");
         return toResponse(savedProduct);
     }
 
@@ -238,23 +253,33 @@ public class ProductService {
             product.setIsActive(isActive);
         }
         // LOGIKA KOREKSI STOK SAAT UPDATE PRODUK
+        StokMutasi mutasi = null;
         if (req != null && req.getStokTersedia() != null) {
             int stokLama = product.getStokTersedia() != null ? product.getStokTersedia() : 0;
             int stokBaru = req.getStokTersedia();
             int selisih = stokBaru - stokLama;
             if (selisih > 0) {
                 product.setStokTersedia(stokBaru);
-                stokMutasiService.recordMutasi(
+                mutasi = stokMutasiService.recordMutasi(
                         product, Status.MASUK.name(), selisih, stokLama, stokBaru,
                         "Koreksi/Penyesuaian Stok (Penambahan)");
             } else if (selisih < 0) {
                 product.setStokTersedia(stokBaru);
-                stokMutasiService.recordMutasi(
+                mutasi = stokMutasiService.recordMutasi(
                         product, Status.KELUAR.name(), Math.abs(selisih), stokLama, stokBaru,
                         "Koreksi/Penyesuaian Stok (Pengurangan)");
             }
         }
         Product saved = productRepository.save(product);
+
+        // 1. Publish mutasi stok jika ada koreksi stok
+        if (mutasi != null) {
+            publishStokMutasiEvent(mutasi);
+        }
+
+        // 2. Publish event perubahan produk ke Kafka
+        publishProductEvent(saved, "PRODUCT_UPDATED");
+
         log.info("ProductService.update - updated id={}, kode={}", saved.getId(), saved.getKodeProduk());
         return toResponse(saved);
     }
@@ -270,7 +295,9 @@ public class ProductService {
         // pada tabel transaksi_detail dan stok_mutasi, serta menjaga integritas audit
         // transaksi historis.
         product.setIsActive(false);
-        productRepository.save(product);
+        Product saved = productRepository.save(product);
+        // Publish event soft-delete (isActive=false) ke Kafka compacted topic
+        publishProductEvent(saved, "PRODUCT_DELETED");
         log.info("ProductService.delete - product id={} successfully soft-deleted (isActive set to false)", id);
     }
 
@@ -346,15 +373,21 @@ public class ProductService {
                     product.setIsActive(isActive);
                     product.setStokTersedia(newStok);
                     Product savedProduct = productRepository.save(product);
-                    // Memanggil StokMutasiService saat import Excel produk
+                    // 1. Rekam mutasi stok dan kirim ke Kafka
                     int diff = newStok - oldStok;
                     if (diff > 0) {
-                        stokMutasiService.recordMutasi(savedProduct, Status.MASUK.name(), diff, oldStok, newStok,
+                        StokMutasi mutasi = stokMutasiService.recordMutasi(
+                                savedProduct, Status.MASUK.name(), diff, oldStok, newStok,
                                 "Import Excel: Penambahan / Stok Awal");
+                        publishStokMutasiEvent(mutasi);
                     } else if (diff < 0) {
-                        stokMutasiService.recordMutasi(savedProduct, Status.KELUAR.name(), Math.abs(diff), oldStok,
+                        StokMutasi mutasi = stokMutasiService.recordMutasi(
+                                savedProduct, Status.KELUAR.name(), Math.abs(diff), oldStok,
                                 newStok, "Import Excel: Penyesuaian Stok (Pengurangan)");
+                        publishStokMutasiEvent(mutasi);
                     }
+                    // 2. Publish event produk ke Kafka (CREATED / UPDATED)
+                    publishProductEvent(savedProduct, isNewProduct ? "PRODUCT_CREATED" : "PRODUCT_UPDATED");
                     success++;
                 } catch (Exception e) {
                     failed++;
@@ -394,6 +427,61 @@ public class ProductService {
             }
             return cb.and(predicates.toArray(new Predicate[0]));
         };
+    }
+
+        // ─── Kafka Helper Methods ────────────────────────────────────────────────
+
+    /**
+     * Publish event Produk ke topic TOPIC_PRODUK (compacted).
+     * Key Kafka = produkId
+     */
+    private void publishProductEvent(Product p, String eventType) {
+        ProdukDto dto = new ProdukDto(
+                p.getId(),
+                p.getKodeProduk(),
+                p.getNamaProduk(),
+                p.getKategori() != null ? p.getKategori().getId() : null,
+                p.getSatuan(),
+                p.getHarga(),
+                p.getIsActive(),
+                OffsetDateTime.now(ZoneId.of("Asia/Jakarta"))
+        );
+
+        kafkaService.append(
+                KafkaTopicConfig.TOPIC_PRODUK,
+                "Product",
+                p.getId(),
+                eventType,
+                1,
+                dto
+        );
+    }
+
+    /**
+     * Publish event Stok Mutasi ke topic TOPIC_STOK_MUTASI.
+     * Key Kafka = mutasiId
+     */
+    private void publishStokMutasiEvent(StokMutasi mutasi) {
+        StokMutasiCreatedDto dto = new StokMutasiCreatedDto(
+                mutasi.getId(),
+                mutasi.getProduk().getId(),
+                mutasi.getTransaksiDetail() != null ? mutasi.getTransaksiDetail().getId() : null,
+                mutasi.getTipe(),
+                mutasi.getQty(),
+                mutasi.getStokSebelum(),
+                mutasi.getStokSesudah(),
+                mutasi.getKeterangan(),
+                OffsetDateTime.now(ZoneId.of("Asia/Jakarta"))
+        );
+
+        kafkaService.append(
+                KafkaTopicConfig.TOPIC_STOK_MUTASI,
+                "StokMutasi",
+                mutasi.getId(),
+                "STOK_MUTASI_CREATED",
+                1,
+                dto
+        );
     }
 
     private String getCellValue(Row row, Map<String, Integer> headers, DataFormatter formatter, String field) {
