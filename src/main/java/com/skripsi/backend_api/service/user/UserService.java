@@ -1,13 +1,17 @@
 package com.skripsi.backend_api.service.user;
 
+import com.skripsi.backend_api.config.KafkaTopicConfig;
+import com.skripsi.backend_api.dto.kafka.UserDto;
 import com.skripsi.backend_api.dto.user.request.UserRequest;
 import com.skripsi.backend_api.dto.user.response.UserResponse;
 import com.skripsi.backend_api.entity.Role;
 import com.skripsi.backend_api.entity.User;
 import com.skripsi.backend_api.repository.RoleRepository;
 import com.skripsi.backend_api.repository.UserRepository;
+import com.skripsi.backend_api.service.kafka.KafkaOutboxService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -21,6 +25,7 @@ public class UserService {
     private final UserRepository userRepository;
     private final RoleRepository roleRepository;
     private final PasswordEncoder passwordEncoder;
+    private final KafkaOutboxService kafkaService;
 
     private UserResponse toResponse(User u) {
         return UserResponse.builder()
@@ -49,6 +54,7 @@ public class UserService {
         return toResponse(u);
     }
 
+    @Transactional 
     public UserResponse create(UserRequest req) {
         log.info("UserService.create - username={}, email={}, roleId={}, isActive={}",
                 req.getUsername(), req.getEmail(), req.getRoleId(), req.getIsActive());
@@ -84,10 +90,12 @@ public class UserService {
                 .build();
 
         User saved = userRepository.save(u);
+        publishUserEvent(toKafkaDto(saved), "USER_CREATED");
         log.info("UserService.create - created id={}, username={}", saved.getId(), saved.getUsername());
         return toResponse(saved);
     }
 
+    @Transactional 
     public UserResponse update(Long id, UserRequest req) {
         log.info("UserService.update - id={}, username={}, email={}, roleId={}, isActive={}",
                 id, req.getUsername(), req.getEmail(), req.getRoleId(), req.getIsActive());
@@ -118,13 +126,49 @@ public class UserService {
         }
 
         User saved = userRepository.save(u);
+        publishUserEvent(toKafkaDto(saved), "USER_UPDATED");
         log.info("UserService.update - updated id={}, username={}", saved.getId(), saved.getUsername());
         return toResponse(saved);
     }
 
+    @Transactional 
     public void delete(Long id) {
         log.info("UserService.delete - id={}", id);
-        userRepository.deleteById(id);
-        log.info("UserService.delete - deleted id={}", id);
+        User u = userRepository.findById(id)
+                .orElseThrow(() -> {
+                    log.warn("UserService.delete - user not found id={}", id);
+                    return new IllegalArgumentException("User not found");
+                });
+        // Bangun DTO sebelum delete agar relasi role (LAZY) terbaca dengan aman
+        UserDto dto = toKafkaDto(u);
+        String username = u.getUsername();
+        userRepository.delete(u);
+        publishUserEvent(dto, "USER_DELETED");
+        log.info("UserService.delete - deleted id={}, username={}", id, username);
+    }
+
+    // ─── Kafka Helper Methods ────────────────────────────────────────────────
+    private UserDto toKafkaDto(User u) {
+        return new UserDto(
+                u.getId(),
+                u.getFullName(),
+                u.getRole() != null ? u.getRole().getName() : null,
+                u.getIsActive()
+        );
+    }
+    /**
+     * Publish event User ke topic TOPIC_USER (compacted).
+     * Key Kafka = userId
+     */
+    private void publishUserEvent(UserDto dto, String eventType) {
+        kafkaService.append(
+                KafkaTopicConfig.TOPIC_USER,
+                "User",
+                dto.getUserId(),
+                eventType,
+                1,
+                dto
+        );
+        log.info("UserService - published Kafka event={} userId={}", eventType, dto.getUserId());
     }
 }

@@ -35,11 +35,16 @@ public class KategoriService {
     }
 
     public List<KategoriRes> findAll() {
-        return kategoriRepository.findAll().stream().map(this::toResponse).toList();
+        log.info("KategoriService.findAll - fetching all categories");
+        List<KategoriRes> result = kategoriRepository.findAll().stream().map(this::toResponse).toList();
+        log.info("KategoriService.findAll - total={}", result.size());
+        return result;
     }
 
     public KategoriRes findById(Long id) {
+        log.info("Start KategoriService.findById");
         Kategori k = kategoriRepository.findById(id).orElseThrow(() -> new IllegalArgumentException("Kategori not found"));
+        log.info("KategoriService.findById - found nama={}", k.getNama());
         return toResponse(k);
     }
 
@@ -48,6 +53,8 @@ public class KategoriService {
         String nama = normalizeUtil.normalizeText(req == null ? null : req.getNama());
         String penanda = normalizeUtil.normalizeText(req == null ? null : req.getPenanda());
         String keterangan = normalizeUtil.normalizeText(req == null ? null : req.getKeterangan());
+
+        log.info("Start KategoriService.create - nama={}, penanda={}", nama, penanda);
 
         if (nama == null || nama.isBlank()) throw new IllegalArgumentException("Nama is required");
         if (penanda == null || penanda.isBlank()) throw new IllegalArgumentException("Penanda is required");
@@ -62,6 +69,7 @@ public class KategoriService {
 
         Kategori saved = kategoriRepository.save(k);
         publishKategoriEvent(saved, "KATEGORI_CREATED");
+        log.info("End KategoriService.create - created id={}, nama={}", saved.getId(), saved.getNama());
         return toResponse(saved);
     }
 
@@ -70,6 +78,7 @@ public class KategoriService {
         String nama = normalizeUtil.normalizeText(req == null ? null : req.getNama());
         String penanda = normalizeUtil.normalizeText(req == null ? null : req.getPenanda());
         String keterangan = normalizeUtil.normalizeText(req == null ? null : req.getKeterangan());
+        log.info("Start KategoriService.update - id={}, nama={}, penanda={}", id, nama, penanda);
 
         Kategori k = kategoriRepository.findById(id).orElseThrow(() -> new IllegalArgumentException("Kategori not found"));
 
@@ -93,16 +102,19 @@ public class KategoriService {
 
         Kategori saved = kategoriRepository.save(k);
         publishKategoriEvent(saved, "KATEGORI_UPDATED");
+        log.info("End KategoriService.update - updated id={}, nama={}", saved.getId(), saved.getNama());
         return toResponse(saved);
     }
 
     @Transactional
     public void delete(Long id) {
+        log.info("Start KategoriService.delete - id={}", id);
         Kategori k = kategoriRepository.findById(id)
                 .orElseThrow(() -> new IllegalArgumentException("Kategori not found"));
 
         kategoriRepository.delete(k);
         publishKategoriEvent(k, "KATEGORI_DELETED");
+        log.info("End KategoriService.delete - deleted id={}, nama={}", id, k.getNama());
     }
 
     // ─── Kafka Helper Method ─────────────────────────────────────────────────
