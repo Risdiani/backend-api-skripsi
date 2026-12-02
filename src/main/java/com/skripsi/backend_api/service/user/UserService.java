@@ -54,6 +54,17 @@ public class UserService {
         return toResponse(u);
     }
 
+    @Transactional(readOnly = true)
+    public UserResponse findByUsername(String username) {
+        log.info("UserService.findByUsername - username={}", username);
+        User u = userRepository.findWithRoleByUsername(username)
+                .orElseThrow(() -> {
+                    log.warn("UserService.findByUsername - user not found: {}", username);
+                    return new IllegalArgumentException("User not found");
+                });
+        return toResponse(u);
+    }
+
     @Transactional 
     public UserResponse create(UserRequest req) {
         log.info("UserService.create - username={}, email={}, roleId={}, isActive={}",

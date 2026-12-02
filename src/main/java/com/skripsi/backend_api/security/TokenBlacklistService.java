@@ -1,5 +1,6 @@
 package com.skripsi.backend_api.security;
 
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -7,6 +8,7 @@ import java.util.Date;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+@Slf4j
 @Service
 public class TokenBlacklistService {
 
@@ -16,6 +18,7 @@ public class TokenBlacklistService {
     public void revoke(String jti, Date expiresAt) {
         if (jti == null || expiresAt == null) return;
         revoked.put(jti, expiresAt.getTime());
+        log.info("TokenBlacklistService - token revoked jti={}, expiresAt={}", jti, expiresAt);
     }
 
     public boolean isRevoked(String jti) {
