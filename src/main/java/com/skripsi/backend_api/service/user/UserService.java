@@ -9,6 +9,7 @@ import com.skripsi.backend_api.entity.User;
 import com.skripsi.backend_api.repository.RoleRepository;
 import com.skripsi.backend_api.repository.UserRepository;
 import com.skripsi.backend_api.service.kafka.KafkaOutboxService;
+import com.skripsi.backend_api.service.storage.S3CloudflareStorageService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,6 +27,7 @@ public class UserService {
     private final RoleRepository roleRepository;
     private final PasswordEncoder passwordEncoder;
     private final KafkaOutboxService kafkaService;
+    private final S3CloudflareStorageService storageService;
 
     private UserResponse toResponse(User u) {
         return UserResponse.builder()
@@ -34,6 +36,7 @@ public class UserService {
                 .email(u.getEmail())
                 .fullName(u.getFullName())
                 .phone(u.getPhone())
+                .photo(u.getPhoto() == null || u.getPhoto().isBlank() ? null : storageService.getPublicUrl(u.getPhoto()))   
                 .role(u.getRole() == null ? null : u.getRole().getName())
                 .isActive(u.getIsActive())
                 .build();
@@ -156,6 +159,21 @@ public class UserService {
         userRepository.delete(u);
         publishUserEvent(dto, "USER_DELETED");
         log.info("UserService.delete - deleted id={}, username={}", id, username);
+    }
+
+    @Transactional
+    public String updatePhotoByUsername(String username, String newObjectKey) {
+        User user = userRepository.findWithRoleByUsername(username)
+                .orElseThrow(() -> new IllegalArgumentException("User not found"));
+
+        String oldObjectKey = user.getPhoto();
+
+        user.setPhoto(newObjectKey);
+        userRepository.save(user);
+
+        log.info("UserService.updatePhotoByUsername - photo updated for username={}", username);
+
+        return oldObjectKey;
     }
 
     // ─── Kafka Helper Methods ────────────────────────────────────────────────

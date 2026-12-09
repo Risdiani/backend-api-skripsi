@@ -45,6 +45,15 @@ spring:
         delivery.timeout.ms: 15000    # harus >= linger.ms + request.timeout.ms
         max.block.ms: 5000            # jangan menggantung lama kalau broker/metadata tidak tersedia
 
+
+cloudflare:
+  r2:
+    endpoint: "https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+    access-key: ${R2_ACCESS_KEY}
+    secret-key: ${R2_SECRET_KEY}
+    bucket-name: larasati-farma
+    public-url: ${R2_PUBLIC_URL}
+
 outbox:
   poll-interval-ms: 1000
   batch-size: 100
