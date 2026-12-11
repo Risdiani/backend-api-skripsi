@@ -64,6 +64,9 @@ public class Product {
     @Column(name = "updated_at", nullable = false)
     private LocalDateTime updatedAt;
 
+    @Column(name = "expired_at")
+    private LocalDateTime tanggalKadaluarsa;
+
     @OneToMany(mappedBy = "produk", fetch = FetchType.LAZY)
     @Builder.Default
     private List<TransactionDetail> transaksiDetails = new ArrayList<>();

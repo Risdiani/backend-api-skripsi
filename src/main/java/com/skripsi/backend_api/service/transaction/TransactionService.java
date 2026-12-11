@@ -20,6 +20,9 @@ import com.skripsi.backend_api.utils.AuthContext;
 import com.skripsi.backend_api.utils.SumberData;
 import com.skripsi.backend_api.utils.TransactionCodeGenerator;
 import com.skripsi.backend_api.utils.Status;
+import com.skripsi.backend_api.utils.BaseUtil;
+import com.skripsi.backend_api.utils.DateConverter;
+import com.skripsi.backend_api.utils.ExcelUtil;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -38,10 +41,6 @@ import jakarta.persistence.criteria.Predicate;
 import java.io.InputStream;
 import java.math.BigDecimal;
 import java.time.LocalDate;
-import java.time.OffsetDateTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.util.*;
 
 @Slf4j
@@ -56,7 +55,6 @@ public class TransactionService {
     private final UserRepository userRepository;
     private final AuthContext authContext;
     private final ExcelImportLogService excelImportLogService;
-    private final StokMutasiRepository stokMutasiRepository;
     private final TransactionCodeGenerator transactionCodeGenerator;
     private final StokMutasiService stokMutasiService;
     private final KafkaOutboxService kafkaService;
@@ -117,39 +115,36 @@ public class TransactionService {
                 Workbook workbook = WorkbookFactory.create(is)) {
             Sheet sheet = workbook.getSheetAt(0);
             DataFormatter formatter = new DataFormatter();
-            Row headerRow = sheet.getRow(0);
-            if (headerRow == null) {
-                throw new IllegalArgumentException("Header row is missing");
-            }
-            Map<String, Integer> headers = new HashMap<>();
-            for (Cell cell : headerRow) {
-                String key = formatter.formatCellValue(cell).trim().toLowerCase();
-                headers.put(key, cell.getColumnIndex());
-            }
-            validateHeaders(headers);
+                        Row headerRow = sheet.getRow(0);
+            Map<String, Integer> headers = ExcelUtil.extractHeaders(headerRow, formatter);
+            ExcelUtil.validateRequiredHeaders(headers, List.of(
+                    "kode_transaksi", "transaction_date", "kode_produk", "jumlah", "harga_satuan"));
+
             Map<String, Transaction> transactionMap = new LinkedHashMap<>();
             for (int i = 1; i <= sheet.getLastRowNum(); i++) {
                 Row row = sheet.getRow(i);
-                if (row == null || isRowEmpty(row, formatter))
+                if (ExcelUtil.isRowEmpty(row, formatter))
                     continue;
                 try {
-                    String kodeTransaksiRaw = getCellValue(row, headers, formatter, "kode_transaksi");
-                    String kodeProdukRaw = getCellValue(row, headers, formatter, "kode_produk");
-                    String transactionDateRaw = getCellValue(row, headers, formatter, "transaction_date");
-                    String jumlahRaw = getCellValue(row, headers, formatter, "jumlah");
-                    String hargaSatuanRaw = getCellValue(row, headers, formatter, "harga_satuan");
-                    String catatan = getCellValue(row, headers, formatter, "catatan");
+                    String kodeTransaksiRaw = ExcelUtil.getCellValue(row, headers, formatter, "kode_transaksi");
+                    String kodeProdukRaw = ExcelUtil.getCellValue(row, headers, formatter, "kode_produk");
+                    String transactionDateRaw = ExcelUtil.getCellValue(row, headers, formatter, "transaction_date");
+                    String jumlahRaw = ExcelUtil.getCellValue(row, headers, formatter, "jumlah");
+                    String hargaSatuanRaw = ExcelUtil.getCellValue(row, headers, formatter, "harga_satuan");
+                    String catatan = ExcelUtil.getCellValue(row, headers, formatter, "catatan");
+
                     if (kodeTransaksiRaw == null || kodeTransaksiRaw.isBlank())
                         throw new IllegalArgumentException("kode_transaksi wajib diisi");
                     if (transactionDateRaw == null || transactionDateRaw.isBlank())
                         throw new IllegalArgumentException("transaction_date wajib diisi");
                     if (kodeProdukRaw == null || kodeProdukRaw.isBlank())
                         throw new IllegalArgumentException("kode_produk wajib diisi");
+
                     final String kodeTransaksi = kodeTransaksiRaw.trim();
                     final String kodeProduk = kodeProdukRaw.trim();
-                    LocalDate transactionDate = parseDate(transactionDateRaw.trim());
-                    int jumlah = parseIntegerValue(jumlahRaw, 1);
-                    BigDecimal hargaSatuan = parseBigDecimal(hargaSatuanRaw, BigDecimal.ZERO);
+                    LocalDate transactionDate = DateConverter.parseLocalDate(transactionDateRaw.trim(), LocalDate.now());
+                    int jumlah = BaseUtil.parseInteger(jumlahRaw, 1);
+                    BigDecimal hargaSatuan = BaseUtil.parseBigDecimal(hargaSatuanRaw, BigDecimal.ZERO);
                     BigDecimal subtotal = hargaSatuan.multiply(BigDecimal.valueOf(jumlah));
                     Product product = productRepository.findByKodeProduk(kodeProduk)
                             .orElseThrow(() -> new IllegalArgumentException("Produk tidak ditemukan: " + kodeProduk));
@@ -324,7 +319,7 @@ public class TransactionService {
                 savedTransaction.getTotalHarga(),
                 savedTransaction.getSumberData() != null ? savedTransaction.getSumberData().name() : null,
                 savedTransaction.getImportedBy() != null ? savedTransaction.getImportedBy().getId() : null,
-                OffsetDateTime.now(ZoneId.of("Asia/Jakarta")),
+                DateConverter.nowOffsetDateTime(),
                 buildItemDtos(savedTransaction.getDetails()));
         kafkaService.append(
                 KafkaTopicConfig.TOPIC_TRANSAKSI,
@@ -468,7 +463,7 @@ public class TransactionService {
                 savedTransaction.getTotalHarga(),
                 savedTransaction.getSumberData() != null ? savedTransaction.getSumberData().name() : null,
                 savedTransaction.getImportedBy() != null ? savedTransaction.getImportedBy().getId() : null,
-                OffsetDateTime.now(ZoneId.of("Asia/Jakarta")),
+                DateConverter.nowOffsetDateTime(),
                 buildItemDtos(savedTransaction.getDetails()));
         kafkaService.append(
                 KafkaTopicConfig.TOPIC_TRANSAKSI,
@@ -554,7 +549,7 @@ public class TransactionService {
                 mutasi.getStokSebelum(),
                 mutasi.getStokSesudah(),
                 mutasi.getKeterangan(),
-                OffsetDateTime.now(ZoneId.of("Asia/Jakarta")));
+                DateConverter.nowOffsetDateTime());
         kafkaService.append(
                 KafkaTopicConfig.TOPIC_STOK_MUTASI,
                 "StokMutasi",
@@ -601,87 +596,5 @@ public class TransactionService {
                 .updatedAt(t.getUpdatedAt())
                 .details(detailResList)
                 .build();
-    }
-
-    private void validateHeaders(Map<String, Integer> headers) {
-        List<String> required = List.of(
-                "kode_transaksi", "transaction_date", "kode_produk", "jumlah", "harga_satuan");
-        List<String> missing = required.stream()
-                .filter(h -> !headers.containsKey(h))
-                .toList();
-        if (!missing.isEmpty()) {
-            throw new IllegalArgumentException("Kolom wajib tidak ditemukan: " + String.join(", ", missing));
-        }
-    }
-
-    private boolean isRowEmpty(Row row, DataFormatter formatter) {
-        for (Cell cell : row) {
-            if (cell != null && !formatter.formatCellValue(cell).trim().isEmpty()) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private String getCellValue(Row row, Map<String, Integer> headers,
-            DataFormatter formatter, String field) {
-        Integer idx = headers.get(field.toLowerCase());
-        if (idx == null)
-            return null;
-        Cell cell = row.getCell(idx, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);
-        return cell == null ? null : formatter.formatCellValue(cell).trim();
-    }
-
-    private LocalDate parseDate(String value) {
-        if (value == null || value.isBlank())
-            return LocalDate.now();
-
-        // Coba berbagai format tanggal yang umum
-        List<DateTimeFormatter> formatters = List.of(
-                DateTimeFormatter.ofPattern("yyyy-MM-dd"),
-                DateTimeFormatter.ofPattern("dd/MM/yyyy"),
-                DateTimeFormatter.ofPattern("dd-MM-yyyy"),
-                DateTimeFormatter.ofPattern("M/d/yyyy"),
-                DateTimeFormatter.ofPattern("d/M/yyyy"));
-
-        for (DateTimeFormatter dtf : formatters) {
-            try {
-                return LocalDate.parse(value, dtf);
-            } catch (DateTimeParseException ignored) {
-                // coba format berikutnya
-            }
-        }
-
-        // Coba parse sebagai number (Excel date serial)
-        try {
-            double serial = Double.parseDouble(value.replaceAll("[^0-9.]", ""));
-            return org.apache.poi.ss.usermodel.DateUtil.getLocalDateTime(serial).toLocalDate();
-        } catch (Exception ignored) {
-            // bukan angka, biarkan throw
-        }
-
-        throw new IllegalArgumentException("Format tanggal tidak dikenali: " + value);
-    }
-
-    private int parseIntegerValue(String value, int defaultValue) {
-        if (value == null || value.isBlank())
-            return defaultValue;
-        try {
-            return Integer.parseInt(value.replaceAll("[^0-9-]", ""));
-        } catch (NumberFormatException e) {
-            return defaultValue;
-        }
-    }
-
-    private BigDecimal parseBigDecimal(String value, BigDecimal defaultValue) {
-        if (value == null || value.isBlank())
-            return defaultValue;
-        try {
-            // Hapus karakter non-numerik kecuali titik dan minus
-            String cleaned = value.replaceAll("[^0-9.,\\-]", "").replace(",", "");
-            return new BigDecimal(cleaned);
-        } catch (NumberFormatException e) {
-            return defaultValue;
-        }
     }
 }

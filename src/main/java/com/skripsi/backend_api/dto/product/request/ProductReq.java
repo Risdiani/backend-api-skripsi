@@ -3,6 +3,7 @@ package com.skripsi.backend_api.dto.product.request;
 import lombok.*;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 
 @Getter
 @Setter
@@ -17,4 +18,5 @@ public class ProductReq {
     private BigDecimal harga;
     private Integer stokTersedia;
     private Boolean isActive;
+    private LocalDateTime tanggalKadaluarsa;
 }

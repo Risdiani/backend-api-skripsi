@@ -19,6 +19,7 @@ public class ProductRes {
     private BigDecimal harga;
     private Boolean isActive;
     private Integer stokTersedia;
+    private LocalDateTime tanggalKadaluarsa;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

@@ -4,6 +4,7 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 
 @Data 
@@ -16,6 +17,8 @@ public class ProdukDto {
     private Long kategoriId;
     private String satuan;
     private BigDecimal harga;
+    private Integer stokTersedia;
+    private LocalDateTime tanggalKadaluarsa;
     private Boolean isActive;
     private OffsetDateTime updatedAt;
 }

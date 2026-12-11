@@ -21,6 +21,9 @@ import com.skripsi.backend_api.utils.Status;
 import com.skripsi.backend_api.entity.User;
 import com.skripsi.backend_api.repository.UserRepository;
 import com.skripsi.backend_api.utils.AuthContext;
+import com.skripsi.backend_api.utils.BaseUtil;
+import com.skripsi.backend_api.utils.ExcelUtil;
+import com.skripsi.backend_api.utils.DateConverter;
 import com.skripsi.backend_api.service.excelimportlog.ExcelImportLogService;
 import com.skripsi.backend_api.service.stokmutasi.StokMutasiService;
 import com.skripsi.backend_api.service.kafka.KafkaOutboxService;
@@ -48,9 +51,9 @@ import jakarta.persistence.criteria.Predicate;
 import java.io.InputStream;
 import java.math.BigDecimal;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 
@@ -79,6 +82,7 @@ public class ProductService {
                 .kategori(p.getKategori() != null ? p.getKategori().getNama() : null)
                 .satuan(p.getSatuan())
                 .harga(p.getHarga())
+                .tanggalKadaluarsa(p.getTanggalKadaluarsa())
                 .stokTersedia(p.getStokTersedia())
                 .isActive(p.getIsActive())
                 .createdAt(p.getCreatedAt())
@@ -176,6 +180,7 @@ public class ProductService {
         String nama = normalizeUtil.normalizeText(req == null ? null : req.getNamaProduk());
         String satuan = normalizeUtil.normalizeText(req == null ? null : req.getSatuan());
         BigDecimal harga = req == null ? null : req.getHarga();
+        LocalDateTime tanggalKadaluarsa = req == null ? null : req.getTanggalKadaluarsa();
         Boolean isActive = req == null ? null : req.getIsActive();
         Long kategoriId = req == null ? null : req.getKategoriId();
         Integer initialStok = (req != null && req.getStokTersedia() != null) ? req.getStokTersedia() : 0;
@@ -195,6 +200,7 @@ public class ProductService {
                 .satuan(satuan)
                 .harga(harga == null ? BigDecimal.ZERO : harga)
                 .stokTersedia(initialStok)
+                .tanggalKadaluarsa(tanggalKadaluarsa)
                 .isActive(isActive == null ? true : isActive)
                 .build();
         Product savedProduct = productRepository.save(product);
@@ -216,6 +222,7 @@ public class ProductService {
         String nama = normalizeUtil.normalizeText(req == null ? null : req.getNamaProduk());
         String satuan = normalizeUtil.normalizeText(req == null ? null : req.getSatuan());
         BigDecimal harga = req == null ? null : req.getHarga();
+        LocalDateTime tanggalKadaluarsa = req == null ? null : req.getTanggalKadaluarsa();     
         Boolean isActive = req == null ? null : req.getIsActive();
         Long kategoriId = req == null ? null : req.getKategoriId();
         log.info("ProductService.update - id={}, kode={}, nama={}", id, kode, nama);
@@ -251,6 +258,9 @@ public class ProductService {
         }
         if (isActive != null) {
             product.setIsActive(isActive);
+        }
+        if (tanggalKadaluarsa != null) {
+            product.setTanggalKadaluarsa(tanggalKadaluarsa);     
         }
         // LOGIKA KOREKSI STOK SAAT UPDATE PRODUK
         StokMutasi mutasi = null;
@@ -326,34 +336,33 @@ public class ProductService {
         try (InputStream is = file.getInputStream(); Workbook workbook = WorkbookFactory.create(is)) {
             Sheet sheet = workbook.getSheetAt(0);
             DataFormatter formatter = new DataFormatter();
-            Row headerRow = sheet.getRow(0);
-            if (headerRow == null)
-                throw new IllegalArgumentException("Header row is missing");
-            Map<String, Integer> headers = new HashMap<>();
-            for (Cell cell : headerRow) {
-                String key = formatter.formatCellValue(cell).trim().toLowerCase();
-                headers.put(key, cell.getColumnIndex());
-            }
+                        Row headerRow = sheet.getRow(0);
+            Map<String, Integer> headers = ExcelUtil.extractHeaders(headerRow, formatter);
+
             for (int i = 1; i <= sheet.getLastRowNum(); i++) {
                 Row row = sheet.getRow(i);
-                if (row == null)
+                if (ExcelUtil.isRowEmpty(row, formatter))
                     continue;
                 try {
-                    String kode = normalizeUtil.normalizeCode(getCellValue(row, headers, formatter, "kode_produk"));
-                    String nama = normalizeUtil.normalizeText(getCellValue(row, headers, formatter, "nama_produk"));
-                    String satuan = normalizeUtil.normalizeText(getCellValue(row, headers, formatter, "satuan"));
-                    String hargaRaw = getCellValue(row, headers, formatter, "harga");
-                    String activeRaw = getCellValue(row, headers, formatter, "is_active");
-                    String stokRaw = getCellValue(row, headers, formatter, "stok_tersedia");
-                    String kategoriRaw = getCellValue(row, headers, formatter, "kategori_id");
+                    String kode = normalizeUtil.normalizeCode(ExcelUtil.getCellValue(row, headers, formatter, "kode_produk"));
+                    String nama = normalizeUtil.normalizeText(ExcelUtil.getCellValue(row, headers, formatter, "nama_produk"));
+                    String satuan = normalizeUtil.normalizeText(ExcelUtil.getCellValue(row, headers, formatter, "satuan"));
+                    String hargaRaw = ExcelUtil.getCellValue(row, headers, formatter, "harga");
+                    String activeRaw = ExcelUtil.getCellValue(row, headers, formatter, "is_active");
+                    String stokRaw = ExcelUtil.getCellValue(row, headers, formatter, "stok_tersedia");
+                    String kategoriRaw = ExcelUtil.getCellValue(row, headers, formatter, "kategori_id");
+                    String tanggalKadaluarsaRaw = ExcelUtil.getCellValue(row, headers, formatter, "tanggal_kadaluarsa");
+
                     if (kode == null || kode.isBlank())
                         throw new IllegalArgumentException("kode_produk wajib diisi");
                     if (nama == null || nama.isBlank())
                         throw new IllegalArgumentException("nama_produk wajib diisi");
-                    BigDecimal harga = parseBigDecimal(hargaRaw, BigDecimal.ZERO);
-                    Boolean isActive = parseBoolean(activeRaw, true);
-                    Integer stok = parseInteger(stokRaw, 0);
-                    Long kategoriId = parseLong(kategoriRaw);
+
+                    BigDecimal harga = BaseUtil.parseBigDecimal(hargaRaw, BigDecimal.ZERO);
+                    Boolean isActive = BaseUtil.parseBoolean(activeRaw, true);
+                    Integer stok = BaseUtil.parseInteger(stokRaw, 0);
+                    Long kategoriId = BaseUtil.parseLong(kategoriRaw);
+                    LocalDateTime tanggalKadaluarsa = DateConverter.parseLocalDateTime(tanggalKadaluarsaRaw);
                     Kategori kategori = null;
                     if (kategoriId != null) {
                         kategori = kategoriRepository.findById(kategoriId)
@@ -372,6 +381,7 @@ public class ProductService {
                     product.setHarga(harga);
                     product.setIsActive(isActive);
                     product.setStokTersedia(newStok);
+                    product.setTanggalKadaluarsa(tanggalKadaluarsa);
                     Product savedProduct = productRepository.save(product);
                     // 1. Rekam mutasi stok dan kirim ke Kafka
                     int diff = newStok - oldStok;
@@ -443,8 +453,10 @@ public class ProductService {
                 p.getKategori() != null ? p.getKategori().getId() : null,
                 p.getSatuan(),
                 p.getHarga(),
+                p.getStokTersedia(),
+                p.getTanggalKadaluarsa(),
                 p.getIsActive(),
-                OffsetDateTime.now(ZoneId.of("Asia/Jakarta"))
+                DateConverter.nowOffsetDateTime()
         );
 
         kafkaService.append(
@@ -471,7 +483,7 @@ public class ProductService {
                 mutasi.getStokSebelum(),
                 mutasi.getStokSesudah(),
                 mutasi.getKeterangan(),
-                OffsetDateTime.now(ZoneId.of("Asia/Jakarta"))
+                DateConverter.nowOffsetDateTime()
         );
 
         kafkaService.append(
@@ -482,38 +494,5 @@ public class ProductService {
                 1,
                 dto
         );
-    }
-
-    private String getCellValue(Row row, Map<String, Integer> headers, DataFormatter formatter, String field) {
-        Integer idx = headers.get(field.toLowerCase());
-        if (idx == null)
-            return null;
-        Cell cell = row.getCell(idx, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);
-        return cell == null ? null : formatter.formatCellValue(cell).trim();
-    }
-
-    private Long parseLong(String value) {
-        if (value == null || value.isBlank())
-            return null;
-        return Long.parseLong(value.replaceAll("[^0-9]", ""));
-    }
-
-    private Integer parseInteger(String value, Integer defaultValue) {
-        if (value == null || value.isBlank())
-            return defaultValue;
-        return Integer.parseInt(value.replaceAll("[^0-9-]", ""));
-    }
-
-    private BigDecimal parseBigDecimal(String value, BigDecimal defaultValue) {
-        if (value == null || value.isBlank())
-            return defaultValue;
-        return new BigDecimal(value.replace(",", ""));
-    }
-
-    private Boolean parseBoolean(String value, Boolean defaultValue) {
-        if (value == null || value.isBlank())
-            return defaultValue;
-        String v = value.trim().toLowerCase();
-        return v.equals("1") || v.equals("true") || v.equals("yes") || v.equals("ya");
     }
 }
